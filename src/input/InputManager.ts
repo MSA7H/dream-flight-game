@@ -146,18 +146,22 @@ export class InputManager {
     const knob = document.getElementById('joystick-knob');
     if (zone && knob) {
       const maxR = 40;
-      const updateStick = (clientX: number, clientY: number) => {
+      let joyCx = 0;
+      let joyCy = 0;
+      const cacheStickCenter = () => {
         const rect = zone.getBoundingClientRect();
-        const cx = rect.left + rect.width / 2;
-        const cy = rect.top + rect.height / 2;
-        let dx = clientX - cx;
-        let dy = clientY - cy;
+        joyCx = rect.left + rect.width / 2;
+        joyCy = rect.top + rect.height / 2;
+      };
+      const updateStick = (clientX: number, clientY: number) => {
+        let dx = clientX - joyCx;
+        let dy = clientY - joyCy;
         const dist = Math.hypot(dx, dy);
         if (dist > maxR) {
           dx = (dx / dist) * maxR;
           dy = (dy / dist) * maxR;
         }
-        knob.style.transform = `translate(${dx}px, ${dy}px)`;
+        knob.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
         this.joyX = dx / maxR;
         this.joyY = -dy / maxR;
       };
@@ -170,6 +174,7 @@ export class InputManager {
           if (this.joyTouchId !== null) return;
           const t = e.changedTouches[0];
           this.joyTouchId = t.identifier;
+          cacheStickCenter();
           updateStick(t.clientX, t.clientY);
         },
         { passive: false }
@@ -194,7 +199,7 @@ export class InputManager {
             this.joyTouchId = null;
             this.joyX = 0;
             this.joyY = 0;
-            knob.style.transform = 'translate(0px, 0px)';
+            knob.style.transform = 'translate3d(0px, 0px, 0)';
           }
         }
       };

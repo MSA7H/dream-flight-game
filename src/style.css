@@ -554,6 +554,18 @@ kbd {
   pointer-events: none;
 }
 
+.fps-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #a8f0c6;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 1px 6px;
+  border-radius: 999px;
+  letter-spacing: 0.2px;
+  direction: ltr;
+}
+
 body.is-touch .touch-controls {
   display: flex;
 }
@@ -562,12 +574,41 @@ body.is-touch .desktop-only {
   display: none !important;
 }
 
+/* Kill expensive GPU backdrop-filter framebuffer blur readbacks on Android/iOS WebView */
+body.is-touch .state-pill,
+body.is-touch .metric-card,
+body.is-touch .momentum-wrap,
+body.is-touch .icon-pill,
+body.is-touch .dream-toast,
+body.is-touch .touch-btn {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: rgba(13, 16, 30, 0.86);
+}
+
+body.is-touch .touch-btn.fly-orb {
+  background: linear-gradient(145deg, rgba(255, 212, 130, 0.94), rgba(220, 136, 44, 0.96));
+}
+
+body.is-touch .touch-btn.toggled-on {
+  background: rgba(247, 178, 85, 0.34);
+}
+
 @media (pointer: coarse), (max-width: 960px) and (max-height: 540px) {
   .touch-controls {
     display: flex;
   }
   .desktop-only {
     display: none !important;
+  }
+  .state-pill,
+  .metric-card,
+  .momentum-wrap,
+  .icon-pill,
+  .dream-toast,
+  .touch-btn {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
 }
 

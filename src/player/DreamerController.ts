@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { CameraMode, InputState, MovementState } from '../types';
 import { NeighborhoodWorld } from '../world/NeighborhoodWorld';
 import { SoundEngine } from '../audio/SoundEngine';
+import { isMobileDevice } from '../utils/device';
 
 interface FlapClothData {
   mesh: THREE.Mesh;
@@ -82,12 +83,56 @@ export class DreamerController {
 
   // Subtle silvery-amber dream air trails (from sneakers during skating & jacket tips during flight)
   private trails: { leftHand: AirTrail; rightHand: AirTrail; leftFoot: AirTrail; rightFoot: AirTrail } | null = null;
+  private contactShadow: THREE.Mesh | null = null;
+  private lastSupportY = 0;
   private scene: THREE.Scene;
+  private isMobile = isMobileDevice();
+
+  // Pre-allocated scratch math objects (zero per-frame GC churn!)
+  private _invTorso = new THREE.Matrix4();
+  private _v1 = new THREE.Vector3();
+  private _v2 = new THREE.Vector3();
+  private _v3 = new THREE.Vector3();
+  private _v4 = new THREE.Vector3();
+  private _v5 = new THREE.Vector3();
+  private _v6 = new THREE.Vector3();
+  private flapsAtRest = false;
+  private clothFrame = 0;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
     this.root.position.copy(this.position);
     this.scene.add(this.root);
+
+    if (this.isMobile) {
+      this.contactShadow = this.createContactShadow();
+      this.scene.add(this.contactShadow);
+    }
+  }
+
+  private createContactShadow(): THREE.Mesh {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d')!;
+    const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(6, 8, 16, 0.58)');
+    grad.addColorStop(0.55, 'rgba(6, 8, 16, 0.25)');
+    grad.addColorStop(1, 'rgba(6, 8, 16, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+
+    const tex = new THREE.CanvasTexture(c);
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+    });
+    const geo = new THREE.PlaneGeometry(1.35, 1.35);
+    geo.rotateX(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(this.position.x, 0.03, this.position.z);
+    return mesh;
   }
 
   public async load(loader: GLTFLoader): Promise<void> {
@@ -99,8 +144,8 @@ export class DreamerController {
     this.modelRoot.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const m = obj as THREE.Mesh;
-        m.castShadow = true;
-        m.receiveShadow = true;
+        m.castShadow = !this.isMobile;
+        m.receiveShadow = !this.isMobile;
         // Make jacket flaps double-sided & crisp for both 3rd & 1st person views
         const mats = Array.isArray(m.material) ? m.material : [m.material];
         mats.forEach((mat) => {
@@ -417,10 +462,11 @@ export class DreamerController {
       this.flapGripTarget = 0;
     }
 
-    // Camera-relative movement direction
-    const camForward = new THREE.Vector3(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw));
-    const camRight = new THREE.Vector3(Math.cos(this.cameraYaw), 0, -Math.sin(this.cameraYaw));
-    const wishDir = new THREE.Vector3()
+    // Camera-relative movement direction (zero allocations)
+    const camForward = this._v1.set(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw));
+    const camRight = this._v2.set(Math.cos(this.cameraYaw), 0, -Math.sin(this.cameraYaw));
+    const wishDir = this._v3
+      .set(0, 0, 0)
       .addScaledVector(camForward, input.forward)
       .addScaledVector(camRight, input.right);
 
@@ -470,13 +516,14 @@ export class DreamerController {
       }
     }
 
-    const forwardVec = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    const fwdX = -Math.sin(this.yaw);
+    const fwdZ = -Math.cos(this.yaw);
 
     if (moveMag > 0.05) {
       // Lower friction during Dream-Skating gives that surreal buttery glide inertia!
       const accel = this.skateBlend > 0.4 ? 5.2 : 12.5;
-      const desiredVx = forwardVec.x * targetSpeed;
-      const desiredVz = forwardVec.z * targetSpeed;
+      const desiredVx = fwdX * targetSpeed;
+      const desiredVz = fwdZ * targetSpeed;
       this.velocity.x = THREE.MathUtils.damp(this.velocity.x, desiredVx, accel, dt);
       this.velocity.z = THREE.MathUtils.damp(this.velocity.z, desiredVz, accel, dt);
     } else {
@@ -531,7 +578,7 @@ export class DreamerController {
       this.cameraYaw += yawDiff * Math.min(1, dt * 2.4);
     }
 
-    const forwardVec = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    const forwardVec = this._v1.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     let airspeed = Math.hypot(this.velocity.x, this.velocity.z);
 
     // Dream aerodynamic jacket wing lift:
@@ -695,6 +742,21 @@ export class DreamerController {
     }
 
     this.position.set(px, py, pz);
+    this.lastSupportY = supportY;
+
+    if (this.contactShadow) {
+      const hAbove = Math.max(0, py - this.lastSupportY);
+      if (hAbove > 9.5) {
+        this.contactShadow.visible = false;
+      } else {
+        this.contactShadow.visible = true;
+        this.contactShadow.position.set(px, this.lastSupportY + 0.03, pz);
+        const s = 1.0 + hAbove * 0.14;
+        this.contactShadow.scale.set(s, 1, s);
+        (this.contactShadow.material as THREE.MeshBasicMaterial).opacity =
+          THREE.MathUtils.clamp(1.0 - hAbove / 9.5, 0, 1);
+      }
+    }
   }
 
   private animateRig(
@@ -839,21 +901,39 @@ export class DreamerController {
   }
 
   private deformJacketFlaps(elapsed: number, airspeed: number): void {
+    const isClosed = this.zipOpen < 0.005 && this.flapGrip < 0.005;
+    if (isClosed && this.flapsAtRest) {
+      return;
+    }
+
     const flaps: Array<{ data: FlapClothData; hand: THREE.Object3D }> = [
       { data: this.flapLeft, hand: this.handL },
       { data: this.flapRight, hand: this.handR },
     ];
 
-    const invTorso = new THREE.Matrix4().copy(this.torso.matrixWorld).invert();
-    const palmOffset = new THREE.Vector3();
-    const handLocal = new THREE.Vector3();
+    if (isClosed) {
+      for (const { data } of flaps) {
+        const posAttr = data.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+        (posAttr.array as Float32Array).set(data.restPos);
+        posAttr.needsUpdate = true;
+        data.mesh.geometry.computeVertexNormals();
+      }
+      this.flapsAtRest = true;
+      return;
+    }
+    this.flapsAtRest = false;
+
+    this._invTorso.copy(this.torso.matrixWorld).invert();
+    const palmOffset = this._v1;
+    const handLocal = this._v2;
 
     const speedFactor = THREE.MathUtils.clamp(airspeed / 18, 0.08, 1.35);
+    const shouldRecomputeNormals = !this.isMobile || (this.clothFrame++ & 1) === 0;
 
     for (const { data, hand } of flaps) {
       // Anchor directly into the curled palm/fingers (0.095m beyond wrist pivot along hand local -Y!)
       palmOffset.set(0, -0.095, 0.015).applyMatrix4(hand.matrixWorld);
-      handLocal.copy(palmOffset).applyMatrix4(invTorso);
+      handLocal.copy(palmOffset).applyMatrix4(this._invTorso);
 
       const posAttr = data.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
@@ -896,24 +976,20 @@ export class DreamerController {
         // 2. Gripped Jacket Wing State (Left hand pinches left hem corner, Right hand pinches right hem corner!)
         if (this.flapGrip > 0.001) {
           const g = this.flapGrip;
-          // Full crisp windbreaker wing connecting side seam (u=0) straight into palm grip (u=1, v=0)
           const collarHold = Math.pow(v, 1.85);
           const edgeX = THREE.MathUtils.lerp(handLocal.x, rx + s * 0.14, collarHold);
           const edgeY = THREE.MathUtils.lerp(handLocal.y, ry + 0.015, Math.pow(v, 0.92));
           const edgeZ = THREE.MathUtils.lerp(handLocal.z, rz + 0.02, collarHold);
 
-          // Slight convex sweep along u so wing cloth looks full & wide rather than pinched thin
           const uCurve = Math.pow(u, 0.88);
           const targetX = THREE.MathUtils.lerp(rx, edgeX, uCurve);
           const targetY = THREE.MathUtils.lerp(ry, edgeY, uCurve);
           const targetZ = THREE.MathUtils.lerp(rz, edgeZ, uCurve);
 
-          // Aerodynamic airfoil billow: air fills the jacket membrane smoothly upward & backward!
           const belly = Math.sin(u * Math.PI) * (1.0 - v * 0.48);
           const billowLift = (0.13 + 0.08 * speedFactor) * belly * g;
           const billowBack = (0.14 + 0.09 * speedFactor) * belly * g;
 
-          // Realistic high-frequency fabric trailing-edge ripple in the night wind!
           const ripple =
             (Math.sin(elapsed * (16 + speedFactor * 10) - u * 7.5 + v * 5.0 + s * 1.7) * 0.014 +
               Math.cos(elapsed * 24 - u * 12.0) * 0.006) *
@@ -933,37 +1009,54 @@ export class DreamerController {
       }
 
       posAttr.needsUpdate = true;
-      data.mesh.geometry.computeVertexNormals();
+      if (shouldRecomputeNormals) {
+        data.mesh.geometry.computeVertexNormals();
+      }
     }
   }
 
   private updateAirTrails(horizSpeed: number): void {
     if (!this.trails) return;
 
+    const wp = this._v1;
+    const rightX = Math.cos(this.yaw);
+    const rightZ = -Math.sin(this.yaw);
+
     const updateOne = (trail: AirTrail, anchor: THREE.Object3D, activeOpacity: number, upOffset = 0) => {
-      const wp = new THREE.Vector3();
+      if (activeOpacity < 0.01) {
+        if (trail.mesh.visible) {
+          trail.mesh.visible = false;
+        }
+        return;
+      }
+
       anchor.getWorldPosition(wp);
       wp.y += upOffset;
 
-      // Shift history buffer
-      for (let i = trail.maxPoints - 1; i > 0; i--) {
-        trail.points[i].copy(trail.points[i - 1]);
+      if (!trail.mesh.visible) {
+        trail.mesh.visible = true;
+        for (let i = 0; i < trail.maxPoints; i++) {
+          trail.points[i].copy(wp);
+        }
+      } else {
+        for (let i = trail.maxPoints - 1; i > 0; i--) {
+          trail.points[i].copy(trail.points[i - 1]);
+        }
+        trail.points[0].copy(wp);
       }
-      trail.points[0].copy(wp);
 
       const posAttr = trail.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
-      const rightAxis = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
 
       for (let i = 0; i < trail.maxPoints; i++) {
         const p = trail.points[i];
         const w = trail.width * (1.0 - (i / trail.maxPoints) * 0.75);
-        arr[i * 6] = p.x - rightAxis.x * w;
+        arr[i * 6] = p.x - rightX * w;
         arr[i * 6 + 1] = p.y;
-        arr[i * 6 + 2] = p.z - rightAxis.z * w;
-        arr[i * 6 + 3] = p.x + rightAxis.x * w;
+        arr[i * 6 + 2] = p.z - rightZ * w;
+        arr[i * 6 + 3] = p.x + rightX * w;
         arr[i * 6 + 4] = p.y;
-        arr[i * 6 + 5] = p.z + rightAxis.z * w;
+        arr[i * 6 + 5] = p.z + rightZ * w;
       }
       posAttr.needsUpdate = true;
 
@@ -987,40 +1080,49 @@ export class DreamerController {
 
     // Hide head meshes only when fully close to First-Person eye position!
     const showHead = this.cameraBlend < 0.55;
-    for (const hm of this.headMeshes) {
-      hm.visible = showHead;
+    for (let i = 0; i < this.headMeshes.length; i++) {
+      this.headMeshes[i].visible = showHead;
     }
 
     // Dynamic FOV surge during Dream-Skating and soaring Flight!
     const speedFovBoost = THREE.MathUtils.clamp((horizSpeed - 5) * 0.85, 0, 17);
     const baseFov = this.cameraMode === 'first-person' ? 76 : 58;
     const targetFov = baseFov + speedFovBoost + this.flightBlend * 5.0;
-    camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 4.5, dt);
-    camera.updateProjectionMatrix();
+    const nextFov = THREE.MathUtils.damp(camera.fov, targetFov, 4.5, dt);
+    if (Math.abs(nextFov - camera.fov) > 0.015) {
+      camera.fov = nextFov;
+      camera.updateProjectionMatrix();
+    }
 
-    // --- Compute 3rd-Person Cinematic Camera ---
+    // --- Compute 3rd-Person Cinematic Camera (zero allocations!) ---
     const dist = 4.35 + this.skateBlend * 0.75 + this.flightBlend * 1.45;
     const heightOff = 1.75 + this.flightBlend * 0.35;
-    const tpOffset = new THREE.Vector3(
-      Math.sin(this.cameraYaw) * Math.cos(this.cameraPitch) * dist,
-      Math.sin(this.cameraPitch) * dist + heightOff,
-      Math.cos(this.cameraYaw) * Math.cos(this.cameraPitch) * dist
+    const cosPitch = Math.cos(this.cameraPitch);
+    const sinPitch = Math.sin(this.cameraPitch);
+    const sinYaw = Math.sin(this.cameraYaw);
+    const cosYaw = Math.cos(this.cameraYaw);
+
+    const tpPos = this._v1.set(
+      this.position.x + sinYaw * cosPitch * dist,
+      Math.max(0.45, this.position.y + sinPitch * dist + heightOff),
+      this.position.z + cosYaw * cosPitch * dist
     );
-    const tpPos = this.position.clone().add(tpOffset);
-    tpPos.y = Math.max(0.45, tpPos.y);
-    const tpLook = this.position.clone().add(new THREE.Vector3(0, 1.38 - this.flightBlend * 0.15, 0));
+    const tpLook = this._v2.set(
+      this.position.x,
+      this.position.y + 1.38 - this.flightBlend * 0.15,
+      this.position.z
+    );
 
     // --- Compute 1st-Person Immersive Eye Camera ---
-    const headWorld = new THREE.Vector3();
+    const headWorld = this._v3;
     this.head.getWorldPosition(headWorld);
-    const fpForward = new THREE.Vector3(
-      -Math.sin(this.cameraYaw) * Math.cos(this.cameraPitch),
-      -Math.sin(this.cameraPitch),
-      -Math.cos(this.cameraYaw) * Math.cos(this.cameraPitch)
-    ).normalize();
-    // Place eyes right at natural eye-center so arms & gripped jacket flaps frame left/right view!
-    const fpPos = headWorld.clone().add(new THREE.Vector3(0, 0.14, 0)).addScaledVector(fpForward, -0.02);
-    const fpLook = fpPos.clone().addScaledVector(fpForward, 12.0);
+    const fpForward = this._v4
+      .set(-sinYaw * cosPitch, -sinPitch, -cosYaw * cosPitch)
+      .normalize();
+    const fpPos = this._v5
+      .set(headWorld.x, headWorld.y + 0.14, headWorld.z)
+      .addScaledVector(fpForward, -0.02);
+    const fpLook = this._v6.copy(fpPos).addScaledVector(fpForward, 12.0);
 
     // Smoothly damp 3rd-person position, then blend cleanly into 1st-person
     this.smoothCamPos.x = THREE.MathUtils.damp(this.smoothCamPos.x, tpPos.x, 9.5, dt);
@@ -1032,7 +1134,7 @@ export class DreamerController {
     this.smoothCamLook.z = THREE.MathUtils.damp(this.smoothCamLook.z, tpLook.z, 12.0, dt);
 
     camera.position.lerpVectors(this.smoothCamPos, fpPos, this.cameraBlend);
-    const finalLook = new THREE.Vector3().lerpVectors(this.smoothCamLook, fpLook, this.cameraBlend);
+    const finalLook = this._v1.lerpVectors(this.smoothCamLook, fpLook, this.cameraBlend);
     camera.lookAt(finalLook);
 
     // Subtle dream flight horizon roll in First-Person for visceral banking feel!

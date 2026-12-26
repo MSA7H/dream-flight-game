@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { MoodPreset, ThermalZone } from '../types';
+import { isMobileDevice } from '../utils/device';
 
 interface MoodColors {
   zenith: THREE.Color;
@@ -67,9 +68,12 @@ export class SkyAtmosphere {
   public currentMood: MoodPreset = 'warm-night';
   private fog: THREE.FogExp2;
   private scene: THREE.Scene;
+  private isMobile: boolean;
+  private particleAccumDt = 0;
 
   constructor(scene: THREE.Scene, dustTex: THREE.Texture) {
     this.scene = scene;
+    this.isMobile = isMobileDevice();
     const preset = MOOD_TABLE['warm-night'];
 
     this.fog = new THREE.FogExp2(preset.fog.getHex(), preset.fogDensity);
@@ -122,7 +126,6 @@ export class SkyAtmosphere {
           // Crescent Moon!
           float moonDot = dot(dir, uMoonDir);
           float moonDisc = smoothstep(0.99875, 0.99915, moonDot);
-          // Offset dark shadow disc slightly upper-left to carve crescent
           vec3 shadowDir = normalize(uMoonDir + vec3(-0.018, 0.014, 0.0));
           float shadowDisc = smoothstep(0.99865, 0.99905, dot(dir, shadowDir));
           float crescent = clamp(moonDisc - shadowDisc * 0.95, 0.0, 1.0);
@@ -136,21 +139,25 @@ export class SkyAtmosphere {
       `,
     });
 
-    this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(560, 32, 24), this.skyMat);
+    const skyRadius = this.isMobile ? 490 : 560;
+    this.skyMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(skyRadius, this.isMobile ? 20 : 32, this.isMobile ? 14 : 24),
+      this.skyMat
+    );
     this.skyMesh.renderOrder = -10;
     scene.add(this.skyMesh);
 
-    // Starfield dome
-    const starCount = 950;
+    // Starfield dome (lean count on mobile)
+    const starCount = this.isMobile ? 480 : 950;
     const starPos = new Float32Array(starCount * 3);
     const starColors = new Float32Array(starCount * 3);
+    const starRadius = this.isMobile ? 460 : 500;
     for (let i = 0; i < starCount; i++) {
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(0.12 + Math.random() * 0.88);
-      const r = 500;
-      starPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-      starPos[i * 3 + 1] = r * Math.cos(phi);
-      starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+      starPos[i * 3] = starRadius * Math.sin(phi) * Math.cos(theta);
+      starPos[i * 3 + 1] = starRadius * Math.cos(phi);
+      starPos[i * 3 + 2] = starRadius * Math.sin(phi) * Math.sin(theta);
 
       const tint = Math.random();
       const bright = 0.45 + Math.random() * 0.55;
@@ -174,8 +181,8 @@ export class SkyAtmosphere {
     this.stars = new THREE.Points(starGeo, starMat);
     scene.add(this.stars);
 
-    // Floating warm golden dust motes & evening air particles around player
-    const dustCount = 240;
+    // Floating warm golden dust motes around player (fewer on mobile for less overdraw)
+    const dustCount = this.isMobile ? 80 : 240;
     const dustPos = new Float32Array(dustCount * 3);
     this.dustBase = new Float32Array(dustCount * 3);
     for (let i = 0; i < dustCount; i++) {
@@ -201,9 +208,10 @@ export class SkyAtmosphere {
       depthWrite: false,
     });
     this.dustMotes = new THREE.Points(dustGeo, dustMat);
+    this.dustMotes.frustumCulled = false;
     scene.add(this.dustMotes);
 
-    // Lighting rig: cool night sky hemisphere + warm moonlight + warm shadow key
+    // Lighting rig: cool night sky hemisphere + moonlight with tight player-focused shadows on mobile
     this.hemiLight = new THREE.HemisphereLight(
       preset.hemiSky.getHex(),
       preset.hemiGround.getHex(),
@@ -211,32 +219,29 @@ export class SkyAtmosphere {
     );
     scene.add(this.hemiLight);
 
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.matchMedia('(pointer: coarse)').matches;
-    const shadowRes = isMobile ? 1024 : 2048;
-
     this.moonLight = new THREE.DirectionalLight('#b4c4f0', preset.moonIntensity);
     this.moonLight.position.set(-45, 58, -95);
-    this.moonLight.castShadow = true;
-    this.moonLight.shadow.mapSize.set(shadowRes, shadowRes);
-    this.moonLight.shadow.camera.near = 10;
-    this.moonLight.shadow.camera.far = 220;
-    const d = 55;
-    this.moonLight.shadow.camera.left = -d;
-    this.moonLight.shadow.camera.right = d;
-    this.moonLight.shadow.camera.top = d;
-    this.moonLight.shadow.camera.bottom = -d;
-    this.moonLight.shadow.bias = -0.0005;
+    this.moonLight.castShadow = !this.isMobile;
+    if (!this.isMobile) {
+      this.moonLight.shadow.mapSize.set(2048, 2048);
+      this.moonLight.shadow.camera.near = 10;
+      this.moonLight.shadow.camera.far = 220;
+      this.moonLight.shadow.camera.left = -55;
+      this.moonLight.shadow.camera.right = 55;
+      this.moonLight.shadow.camera.top = 55;
+      this.moonLight.shadow.camera.bottom = -55;
+      this.moonLight.shadow.bias = -0.0005;
+    }
     scene.add(this.moonLight);
     scene.add(this.moonLight.target);
   }
 
   public initThermalWisps(thermals: ThermalZone[], dustTex: THREE.Texture): void {
-    const perThermal = 22;
+    const perThermal = this.isMobile ? 9 : 22;
     const total = thermals.length * perThermal;
     if (total === 0) return;
 
     const positions = new Float32Array(total * 3);
-    // store [cx, cz, radius, minY, maxY, phase] per particle
     this.thermalData = new Float32Array(total * 6);
 
     let idx = 0;
@@ -272,6 +277,7 @@ export class SkyAtmosphere {
       depthWrite: false,
     });
     this.thermalWisps = new THREE.Points(geo, mat);
+    this.thermalWisps.frustumCulled = false;
     this.scene.add(this.thermalWisps);
   }
 
@@ -295,19 +301,29 @@ export class SkyAtmosphere {
     this.skyMesh.position.set(playerPos.x, 0, playerPos.z);
     this.stars.position.set(playerPos.x, 0, playerPos.z);
 
-    // Keep shadow frustum centered near player
-    this.moonLight.position.set(playerPos.x - 45, 58, playerPos.z - 95);
-    this.moonLight.target.position.set(playerPos.x, 0, playerPos.z);
-    this.moonLight.target.updateMatrixWorld();
+    // Keep shadow frustum centered near player when shadows are active
+    if (this.moonLight.castShadow) {
+      this.moonLight.position.set(playerPos.x - 45, 58, playerPos.z - 95);
+      this.moonLight.target.position.set(playerPos.x, 0, playerPos.z);
+      this.moonLight.target.updateMatrixWorld();
+    }
+
+    // Throttle particle CPU + GPU buffer upload to ~30 Hz on mobile (visually seamless!)
+    this.particleAccumDt += dt;
+    const minStep = this.isMobile ? 0.032 : 0.0;
+    if (this.particleAccumDt < minStep) return;
+    const stepDt = this.particleAccumDt;
+    this.particleAccumDt = 0;
 
     // Wrap ambient floating dust motes smoothly around player
     const dAttr = this.dustMotes.geometry.getAttribute('position') as THREE.BufferAttribute;
     const arr = dAttr.array as Float32Array;
     const span = 60;
     const half = span * 0.5;
-    for (let i = 0; i < arr.length / 3; i++) {
+    const dustCount = arr.length / 3;
+    for (let i = 0; i < dustCount; i++) {
       let wx = this.dustBase[i * 3] + Math.sin(elapsed * 0.35 + i) * 0.8;
-      let wy = this.dustBase[i * 3 + 1] + Math.cos(elapsed * 0.45 + i * 1.7) * 0.5;
+      const wy = this.dustBase[i * 3 + 1] + Math.cos(elapsed * 0.45 + i * 1.7) * 0.5;
       let wz = this.dustBase[i * 3 + 2] + Math.cos(elapsed * 0.3 + i * 0.7) * 0.8;
 
       wx = playerPos.x + ((((wx - playerPos.x + half) % span) + span) % span) - half;
@@ -329,7 +345,7 @@ export class SkyAtmosphere {
         const rad = this.thermalData[i * 6 + 2];
         const minY = this.thermalData[i * 6 + 3];
         const maxY = this.thermalData[i * 6 + 4];
-        let phase = (this.thermalData[i * 6 + 5] + dt * 0.14) % 1.0;
+        const phase = (this.thermalData[i * 6 + 5] + stepDt * 0.14) % 1.0;
         this.thermalData[i * 6 + 5] = phase;
 
         const angle = phase * Math.PI * 4.5 + i * 0.9;

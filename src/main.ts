@@ -12,6 +12,7 @@ import { NeighborhoodWorld } from './world/NeighborhoodWorld';
 import { DreamerController } from './player/DreamerController';
 import { SoundEngine } from './audio/SoundEngine';
 import { InputManager } from './input/InputManager';
+import { isMobileDevice } from './utils/device';
 
 const STATE_UI: Record<MovementState, { label: string; dot: string }> = {
   idle: { label: 'وقوف في الشارع', dot: '#a8b8d8' },
@@ -30,7 +31,11 @@ const MOOD_LIST: { id: MoodPreset; label: string }[] = [
 
 class DreamFlightApp {
   private renderer!: THREE.WebGLRenderer;
-  private composer!: EffectComposer;
+  private composer: EffectComposer | null = null;
+  private useComposer = false;
+  private isMobile = false;
+  private currentDpr = 1;
+  private maxMobileDpr = 1.15;
   private scene!: THREE.Scene;
   private camera!: THREE.PerspectiveCamera;
 
@@ -46,6 +51,22 @@ class DreamFlightApp {
   private moodIndex = 0;
   private toastTimeout: number | null = null;
 
+  // Performance monitoring + adaptive mobile DPR scaling
+  private fpsFrameCount = 0;
+  private fpsAccumTime = 0;
+  private currentFps = 60;
+  private dprCheckAccum = 0;
+  private dprCheckFrames = 0;
+
+  // Diff-cached HUD state to avoid 60Hz DOM reflow/paint churn
+  private lastHudUpdateTime = -1;
+  private lastMovementState: MovementState | null = null;
+  private lastKmh = -1;
+  private lastAltStr = '';
+  private lastMomentumPct = -1;
+  private lastJacketStage: -1 | 0 | 1 | 2 = -1;
+  private lastCamMode: string = '';
+
   // DOM Elements
   private introOverlay = document.getElementById('intro-overlay')!;
   private loadingWrap = document.getElementById('loading-wrap')!;
@@ -56,6 +77,7 @@ class DreamFlightApp {
 
   private stateLabelEl = document.getElementById('state-label')!;
   private stateDotEl = document.getElementById('state-dot')!;
+  private fpsBadgeEl = document.getElementById('fps-badge');
   private speedValEl = document.getElementById('speed-val')!;
   private altValEl = document.getElementById('alt-val')!;
   private momentumFillEl = document.getElementById('momentum-fill')!;
@@ -66,42 +88,62 @@ class DreamFlightApp {
   private dreamToastEl = document.getElementById('dream-toast')!;
   private controlsPanelEl = document.getElementById('controls-panel')!;
 
+  private zipBtnLabelEl = document.getElementById('zip-btn-label');
+  private touchZipEl = document.getElementById('touch-zip');
+  private touchZipLabelEl = document.getElementById('touch-zip-label');
+  private touchFlyLabelEl = document.getElementById('touch-fly-label');
+  private zipPillEl = document.getElementById('btn-zipper');
+
   public async boot(): Promise<void> {
     const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 
-    const isMobile =
-      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
-      window.matchMedia('(pointer: coarse)').matches;
+    this.isMobile = isMobileDevice();
+
+    this.maxMobileDpr = Math.min(window.devicePixelRatio || 1, 1.15);
+    this.currentDpr = this.isMobile
+      ? this.maxMobileDpr
+      : Math.min(window.devicePixelRatio || 1, 2);
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: !isMobile,
+      antialias: !this.isMobile,
       powerPreference: 'high-performance',
+      stencil: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobile ? 1.5 : 2));
+    this.renderer.setPixelRatio(this.currentDpr);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.shadowMap.enabled = true;
+    // On mobile WebView, skip real-time shadow-map rendering pass (uses soft contact shadow under Dreamer instead!)
+    this.renderer.shadowMap.enabled = !this.isMobile;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.18;
+    this.renderer.toneMappingExposure = this.isMobile ? 1.24 : 1.18;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#0b0e1e');
 
-    this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.08, 780);
+    this.camera = new THREE.PerspectiveCamera(
+      58,
+      window.innerWidth / window.innerHeight,
+      0.08,
+      this.isMobile ? 560 : 780
+    );
     this.camera.position.set(0, 2.4, 31);
 
-    // Post-Processing Composer with subtle cinematic warm amber Bloom!
-    this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    const bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.32, // velvety amber streetlight bloom without washing out windows/moon
-      0.56, // radius
-      0.80  // threshold
-    );
-    this.composer.addPass(bloomPass);
-    this.composer.addPass(new OutputPass());
+    // On mobile WebView, bypass the 13-pass UnrealBloom EffectComposer and render directly
+    // (streetlight halos, ground light pools, and volumetric cones already deliver warm glow at 3x-4x higher FPS!)
+    this.useComposer = !this.isMobile;
+    if (this.useComposer) {
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      const bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.floor(window.innerWidth * 0.5), Math.floor(window.innerHeight * 0.5)),
+        0.30,
+        0.54,
+        0.82
+      );
+      this.composer.addPass(bloomPass);
+      this.composer.addPass(new OutputPass());
+    }
 
     this.input = new InputManager(canvas);
 
@@ -143,12 +185,6 @@ class DreamFlightApp {
     this.loadingText.textContent = text;
   }
 
-  private zipBtnLabelEl = document.getElementById('zip-btn-label');
-  private touchZipEl = document.getElementById('touch-zip');
-  private touchZipLabelEl = document.getElementById('touch-zip-label');
-  private touchFlyLabelEl = document.getElementById('touch-fly-label');
-  private zipPillEl = document.getElementById('btn-zipper');
-
   private async requestLandscapeFullscreen(): Promise<void> {
     try {
       if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
@@ -178,6 +214,7 @@ class DreamFlightApp {
       (e.currentTarget as HTMLElement).blur();
       const mode = this.player.toggleCamera();
       this.camLabelEl.textContent = mode === 'first-person' ? 'شخص أول' : 'شخص ثالث';
+      this.lastCamMode = mode;
     });
 
     document.getElementById('btn-zipper')?.addEventListener('click', (e) => {
@@ -258,42 +295,107 @@ class DreamFlightApp {
   }
 
   private updateHUD(): void {
-    const st = STATE_UI[this.player.movementState];
-    this.stateLabelEl.textContent = st.label;
-    this.stateDotEl.style.background = st.dot;
-    this.stateDotEl.style.boxShadow = `0 0 10px ${st.dot}`;
-
-    const kmh = Math.round(Math.hypot(this.player.velocity.x, this.player.velocity.z) * 3.6);
-    this.speedValEl.textContent = String(kmh);
-    this.altValEl.textContent = Math.max(0, this.player.position.y).toFixed(1);
-
-    this.momentumFillEl.style.width = `${Math.round(this.player.momentumGauge * 100)}%`;
-
-    if (this.player.flapGrip > 0.5) {
-      this.jacketStatusTagEl.textContent = 'السترة مفرودة كأجنحة ✦';
-      if (this.zipBtnLabelEl) this.zipBtnLabelEl.textContent = 'إفلات السترة';
-      if (this.touchZipLabelEl) this.touchZipLabelEl.textContent = 'إفلات';
-      if (this.touchFlyLabelEl) this.touchFlyLabelEl.textContent = 'صعود ↑';
-      this.touchZipEl?.classList.add('toggled-on');
-      this.zipPillEl?.classList.add('active-pill');
-    } else if (this.player.zipOpen > 0.5) {
-      this.jacketStatusTagEl.textContent = 'السحّابة مفتوحة';
-      if (this.zipBtnLabelEl) this.zipBtnLabelEl.textContent = 'إغلاق السحّابة';
-      if (this.touchZipLabelEl) this.touchZipLabelEl.textContent = 'مفتوحة';
-      if (this.touchFlyLabelEl) this.touchFlyLabelEl.textContent = 'طيران';
-      this.touchZipEl?.classList.add('toggled-on');
-      this.zipPillEl?.classList.add('active-pill');
-    } else {
-      this.jacketStatusTagEl.textContent = 'السترة مغلقة';
-      if (this.zipBtnLabelEl) this.zipBtnLabelEl.textContent = 'فتح السحّابة';
-      if (this.touchZipLabelEl) this.touchZipLabelEl.textContent = 'السحّابة';
-      if (this.touchFlyLabelEl) this.touchFlyLabelEl.textContent = 'طيران';
-      this.touchZipEl?.classList.remove('toggled-on');
-      this.zipPillEl?.classList.remove('active-pill');
+    // State pill updates immediately only on actual state transition
+    if (this.player.movementState !== this.lastMovementState) {
+      this.lastMovementState = this.player.movementState;
+      const st = STATE_UI[this.player.movementState];
+      this.stateLabelEl.textContent = st.label;
+      this.stateDotEl.style.background = st.dot;
+      this.stateDotEl.style.boxShadow = `0 0 10px ${st.dot}`;
     }
 
-    this.camLabelEl.textContent =
-      this.player.cameraMode === 'first-person' ? 'شخص أول' : 'شخص ثالث';
+    const jacketStage: 0 | 1 | 2 =
+      this.player.flapGrip > 0.5 ? 2 : this.player.zipOpen > 0.5 ? 1 : 0;
+    if (jacketStage !== this.lastJacketStage) {
+      this.lastJacketStage = jacketStage;
+      if (jacketStage === 2) {
+        this.jacketStatusTagEl.textContent = 'السترة مفرودة كأجنحة ✦';
+        if (this.zipBtnLabelEl) this.zipBtnLabelEl.textContent = 'إفلات السترة';
+        if (this.touchZipLabelEl) this.touchZipLabelEl.textContent = 'إفلات';
+        if (this.touchFlyLabelEl) this.touchFlyLabelEl.textContent = 'صعود ↑';
+        this.touchZipEl?.classList.add('toggled-on');
+        this.zipPillEl?.classList.add('active-pill');
+      } else if (jacketStage === 1) {
+        this.jacketStatusTagEl.textContent = 'السحّابة مفتوحة';
+        if (this.zipBtnLabelEl) this.zipBtnLabelEl.textContent = 'إغلاق السحّابة';
+        if (this.touchZipLabelEl) this.touchZipLabelEl.textContent = 'مفتوحة';
+        if (this.touchFlyLabelEl) this.touchFlyLabelEl.textContent = 'طيران';
+        this.touchZipEl?.classList.add('toggled-on');
+        this.zipPillEl?.classList.add('active-pill');
+      } else {
+        this.jacketStatusTagEl.textContent = 'السترة مغلقة';
+        if (this.zipBtnLabelEl) this.zipBtnLabelEl.textContent = 'فتح السحّابة';
+        if (this.touchZipLabelEl) this.touchZipLabelEl.textContent = 'السحّابة';
+        if (this.touchFlyLabelEl) this.touchFlyLabelEl.textContent = 'طيران';
+        this.touchZipEl?.classList.remove('toggled-on');
+        this.zipPillEl?.classList.remove('active-pill');
+      }
+    }
+
+    if (this.player.cameraMode !== this.lastCamMode) {
+      this.lastCamMode = this.player.cameraMode;
+      this.camLabelEl.textContent =
+        this.player.cameraMode === 'first-person' ? 'شخص أول' : 'شخص ثالث';
+    }
+
+    // Throttle fast-changing numeric telemetry DOM writes to ~12 Hz (zero wasted reflows!)
+    if (this.elapsed - this.lastHudUpdateTime < 0.085) return;
+    this.lastHudUpdateTime = this.elapsed;
+
+    const kmh = Math.round(Math.hypot(this.player.velocity.x, this.player.velocity.z) * 3.6);
+    if (kmh !== this.lastKmh) {
+      this.lastKmh = kmh;
+      this.speedValEl.textContent = String(kmh);
+    }
+
+    const altStr = Math.max(0, this.player.position.y).toFixed(1);
+    if (altStr !== this.lastAltStr) {
+      this.lastAltStr = altStr;
+      this.altValEl.textContent = altStr;
+    }
+
+    const momPct = Math.round(this.player.momentumGauge * 100);
+    if (momPct !== this.lastMomentumPct) {
+      this.lastMomentumPct = momPct;
+      this.momentumFillEl.style.width = `${momPct}%`;
+    }
+  }
+
+  private updatePerfMetrics(dt: number): void {
+    this.fpsFrameCount++;
+    this.fpsAccumTime += dt;
+    if (this.fpsAccumTime >= 0.5) {
+      this.currentFps = Math.round(this.fpsFrameCount / this.fpsAccumTime);
+      this.fpsFrameCount = 0;
+      this.fpsAccumTime = 0;
+      if (this.fpsBadgeEl) {
+        this.fpsBadgeEl.textContent = `${this.currentFps} FPS`;
+        this.fpsBadgeEl.style.color =
+          this.currentFps >= 50 ? '#a8f0c6' : this.currentFps >= 35 ? '#ffd685' : '#ff9885';
+      }
+    }
+
+    // Dynamic mobile resolution scaling to keep FPS buttery smooth on all Android GPUs
+    if (this.isMobile && this.isStarted) {
+      this.dprCheckFrames++;
+      this.dprCheckAccum += dt;
+      if (this.dprCheckAccum >= 1.6) {
+        const avgFps = this.dprCheckFrames / this.dprCheckAccum;
+        this.dprCheckFrames = 0;
+        this.dprCheckAccum = 0;
+
+        let nextDpr = this.currentDpr;
+        if (avgFps < 46 && this.currentDpr > 0.78) {
+          nextDpr = Math.max(0.78, Number((this.currentDpr - 0.12).toFixed(2)));
+        } else if (avgFps >= 57 && this.currentDpr < this.maxMobileDpr) {
+          nextDpr = Math.min(this.maxMobileDpr, Number((this.currentDpr + 0.08).toFixed(2)));
+        }
+        if (nextDpr !== this.currentDpr) {
+          this.currentDpr = nextDpr;
+          this.renderer.setPixelRatio(this.currentDpr);
+        }
+      }
+    }
   }
 
   private exposeDebugHooks(): void {
@@ -374,6 +476,16 @@ class DreamFlightApp {
         flapGrip: Number(this.player.flapGrip.toFixed(2)),
         cameraMode: this.player.cameraMode,
       }),
+      getPerf: () => ({
+        fps: this.currentFps,
+        drawCalls: this.renderer.info.render.calls,
+        triangles: this.renderer.info.render.triangles,
+        geometries: this.renderer.info.memory.geometries,
+        textures: this.renderer.info.memory.textures,
+        pixelRatio: this.renderer.getPixelRatio(),
+        isMobile: this.isMobile,
+        useComposer: this.useComposer,
+      }),
     };
   }
 
@@ -383,13 +495,15 @@ class DreamFlightApp {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
-    this.composer.setSize(w, h);
+    this.composer?.setSize(w, h);
   }
 
   private animate = (): void => {
     requestAnimationFrame(this.animate);
-    const dt = Math.min(this.clock.getDelta(), 0.05);
+    const rawDt = this.clock.getDelta();
+    const dt = Math.min(rawDt, 0.05);
     this.elapsed += dt;
+    this.updatePerfMetrics(rawDt > 0 ? rawDt : 0.016);
 
     if (this.isStarted) {
       const sample = this.input.sample();
@@ -399,7 +513,6 @@ class DreamFlightApp {
       this.player.update(dt, this.elapsed, sample, this.world, this.sound, this.camera);
       this.updateHUD();
     } else {
-      // Gentle atmospheric flyover camera behind the waiting Dreamer while intro card is open!
       const angle = Math.sin(this.elapsed * 0.16) * 0.35;
       this.camera.position.set(Math.sin(angle) * 6.5, 4.2 + Math.sin(this.elapsed * 0.4) * 0.4, 34);
       this.camera.lookAt(0, 3.2, 8);
@@ -408,7 +521,11 @@ class DreamFlightApp {
     this.world.update(this.elapsed, this.player.position);
     this.sky.update(dt, this.elapsed, this.player.position);
 
-    this.composer.render();
+    if (this.useComposer && this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   };
 }
 
