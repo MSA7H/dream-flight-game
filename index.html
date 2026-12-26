@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#080b18" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <title>حلم الطيران والتزلج | Dream Flight</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Tajawal:wght@400;500;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <!-- Portrait Orientation Guard (forces horizontal Landscape play on mobile browsers) -->
+      <div id="rotate-overlay" class="rotate-overlay" aria-live="polite">
+        <div class="rotate-card">
+          <div class="rotate-icon">📱</div>
+          <h2>أدِر الهاتف إلى الوضع الأفقي</h2>
+          <p>تم تصميم «حلم الطيران» بالوضع الأفقي الكامل لتجربة تزلج وتحليق سينمائية مريحة بكلتا اليدين.</p>
+        </div>
+      </div>
+
+      <!-- Cinematic Dream Intro Screen (optimized for Landscape phone + Desktop) -->
+      <div id="intro-overlay" class="overlay visible">
+        <div class="intro-card">
+          <div class="intro-header">
+            <div class="moon-emblem">☾</div>
+            <div>
+              <h1 class="game-title">حُلْمُ الطَّيَران</h1>
+              <p class="game-subtitle">
+                تزلّج بحذائك العادي على إسفلت الليل... وافتح سترتك لتحلّق فوق أعمدة الإنارة وبيوت الحي
+              </p>
+            </div>
+          </div>
+
+          <div class="dream-steps">
+            <div class="dream-step">
+              <span class="step-badge">١</span>
+              <div>
+                <strong>اركض لتتزلج بسرعة مبهرة</strong>
+                <small>ادفع عصا التحكم للأمام (أو W + Shift) لتنزلق قدماك كالتزلج بسرعة فائقة</small>
+              </div>
+            </div>
+            <div class="dream-step">
+              <span class="step-badge">٢</span>
+              <div>
+                <strong>افتح السحّابة وأمسك السترة</strong>
+                <small>اضغط زر السحّابة (Z) ثم «طيران» (Space) لمسك طرفي السترة باليمين واليسار</small>
+              </div>
+            </div>
+            <div class="dream-step">
+              <span class="step-badge">٣</span>
+              <div>
+                <strong>حلّق وبدّل الكاميرا بحرية</strong>
+                <small>ارتفع فوق الأعمدة وسطوح البيوت، وبدّل بين منظور الشخص الأول والثالث بأي لحظة</small>
+              </div>
+            </div>
+          </div>
+
+          <div class="loading-bar-wrap" id="loading-wrap">
+            <div class="loading-bar-fill" id="loading-fill"></div>
+            <span id="loading-text">جارٍ تحميل نماذج Blender والحي العراقي...</span>
+          </div>
+
+          <button id="start-btn" class="primary-btn hidden" type="button">
+            ابدأ الحلم
+          </button>
+        </div>
+      </div>
+
+      <!-- Minimalist Landscape Dream HUD -->
+      <div id="hud" class="hud hidden">
+        <!-- Top Right: Status & Telemetry -->
+        <div class="hud-top-right">
+          <div class="state-pill" id="state-pill">
+            <span class="state-dot" id="state-dot"></span>
+            <span id="state-label">مشي هادئ</span>
+          </div>
+          <div class="telemetry-row">
+            <div class="metric-card">
+              <span class="metric-label">السرعة</span>
+              <span class="metric-value"><span id="speed-val">0</span> <small>كم/س</small></span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label">الارتفاع</span>
+              <span class="metric-value"><span id="alt-val">0.0</span> <small>م</small></span>
+            </div>
+          </div>
+          <div class="momentum-wrap">
+            <div class="momentum-labels">
+              <span>زخم التزلج والرفع</span>
+              <span id="jacket-status-tag">السترة مغلقة</span>
+            </div>
+            <div class="momentum-track">
+              <div class="momentum-fill" id="momentum-fill"></div>
+              <div class="takeoff-mark" title="سرعة الإقلاع"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Top Left: Quick Controls -->
+        <div class="hud-top-left">
+          <button id="btn-camera" class="icon-pill" type="button" title="تبديل الكاميرا (V)">
+            <span>👁</span>
+            <span id="cam-label">شخص ثالث</span>
+          </button>
+          <button id="btn-zipper" class="icon-pill" type="button" title="فتح / إغلاق السحّابة (Z)">
+            <span>🧥</span>
+            <span id="zip-btn-label">فتح السحّابة</span>
+          </button>
+          <button id="btn-mood" class="icon-pill" type="button" title="تغيير أجواء الليل (M)">
+            <span>☾</span>
+            <span id="mood-label">ليلة دافئة</span>
+          </button>
+          <button id="btn-sound" class="icon-pill" type="button" title="الصوت">
+            <span id="sound-icon">🔊</span>
+          </button>
+          <button id="btn-fullscreen" class="icon-pill" type="button" title="ملء الشاشة">
+            <span>⛶</span>
+          </button>
+          <button id="btn-help" class="icon-pill desktop-only" type="button" title="دليل التحكم (H)">
+            <span>؟</span>
+          </button>
+        </div>
+
+        <!-- Contextual Poetic Hint Banner -->
+        <div id="dream-toast" class="dream-toast"></div>
+
+        <!-- Desktop Controls Legend (Hidden automatically on touch/mobile devices) -->
+        <div id="controls-panel" class="controls-panel desktop-only">
+          <div class="ctrl-row"><kbd>W A S D</kbd><span>حركة / توجيه وميلان الطيران</span></div>
+          <div class="ctrl-row"><kbd>Shift</kbd><span>ركض ← تزلج فائق السرعة</span></div>
+          <div class="ctrl-row"><kbd>Z</kbd><span>فتح / إغلاق سحّابة السترة</span></div>
+          <div class="ctrl-row"><kbd>Space</kbd><span>مسك أطراف السترة والطيران / صعود</span></div>
+          <div class="ctrl-row"><kbd>C</kbd><span>هبوط تدريجي للشارع أو السطح</span></div>
+          <div class="ctrl-row"><kbd>V</kbd><span>تبديل الكاميرا (شخص ثالث / أول)</span></div>
+          <div class="ctrl-row"><kbd>الماوس</kbd><span>اسحب لتدوير الكاميرا بحرية</span></div>
+        </div>
+
+        <!-- Console-Grade Landscape Multi-Touch Mobile Controls (Forced LTR so Joystick=Left Thumb, Actions=Right Thumb) -->
+        <div id="touch-controls" class="touch-controls" dir="ltr">
+          <div id="joystick-zone" class="joystick-zone">
+            <div class="joystick-base">
+              <div class="joystick-ring"></div>
+              <div id="joystick-knob" class="joystick-knob"></div>
+            </div>
+          </div>
+
+          <div class="touch-cluster" dir="rtl">
+            <div class="touch-col-side">
+              <button id="touch-zip" class="touch-btn pill-sm" type="button">
+                <span class="t-ico">🧥</span>
+                <span id="touch-zip-label">السحّابة</span>
+              </button>
+              <button id="touch-skate" class="touch-btn pill-sm" type="button">
+                <span class="t-ico">⚡</span>
+                <span>تزلج</span>
+              </button>
+              <button id="touch-descend" class="touch-btn pill-sm" type="button">
+                <span class="t-ico">↓</span>
+                <span>هبوط</span>
+              </button>
+            </div>
+            <button id="touch-fly" class="touch-btn fly-orb" type="button">
+              <span class="t-ico-lg">✦</span>
+              <span id="touch-fly-label">طيران</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
